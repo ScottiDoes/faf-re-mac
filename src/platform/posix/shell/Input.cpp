@@ -409,7 +409,13 @@ namespace faf_posix::shell
       {
         State& s = S();
         const HWND topLevel = TopLevelForSdl(wheel.windowID);
+        const WPARAM flags = MouseKeyFlags();
         float amount = wheel.y;
+        // macOS can move a vertical wheel delta to X with Shift held. SDL's Cocoa
+        // backend uses the opposite sign for X, so restore the vertical direction.
+        if (amount == 0.0f && (flags & MK_SHIFT) != 0) {
+          amount = -wheel.x;
+        }
         if (wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
           amount = -amount;
         }
@@ -440,7 +446,7 @@ namespace faf_posix::shell
           return;
         }
         delta = std::clamp(delta, -32768, 32767);
-        const WPARAM wParam = MouseKeyFlags() | (static_cast<WPARAM>(static_cast<WORD>(static_cast<short>(delta))) << 16);
+        const WPARAM wParam = flags | (static_cast<WPARAM>(static_cast<WORD>(static_cast<short>(delta))) << 16);
         Post(MakeMessage(target, WM_MOUSEWHEEL, wParam, MAKELPARAM(static_cast<WORD>(screen.x), static_cast<WORD>(screen.y)), screen));
       }
 

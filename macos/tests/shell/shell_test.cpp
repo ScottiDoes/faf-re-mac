@@ -14,11 +14,13 @@
 // activation), and destroyed; SHELL_TEST_SHOW=0 keeps them hidden. A watchdog ends the
 // process after 60 s. The clipboard (SHELL_TEST_CLIPBOARD=1) and pointer warp
 // (SHELL_TEST_WARP=1) checks touch the user's session and are off by default.
+// SHELL_TEST_RAW_WHEEL=1 exercises the Cocoa backend of the SDL built by build_app.sh.
 
 #include <wx/wx.h>
 
 #include "platform/posix/shell/ShellInternal.h"
 
+#include <CoreGraphics/CoreGraphics.h>
 #include <SDL3/SDL.h>
 
 #include <atomic>
@@ -33,6 +35,7 @@
 #include <vector>
 
 extern "C" {
+void* objc_getClass(const char* name);
 void* sel_registerName(const char* name);
 void objc_msgSend(void);
 }
@@ -759,6 +762,80 @@ int main()
     CHECK_EQ(y, px(30.0f));
   } else {
     CHECK(!"wxEVT_MOUSEWHEEL");
+  }
+
+  // Cocoa reports a Shift-remapped wheel on SDL's horizontal axis.
+  {
+    SDL_Event e{};
+    e.type = SDL_EVENT_MOUSE_WHEEL;
+    e.wheel.windowID = frameId;
+    e.wheel.mouse_x = 20.0f;
+    e.wheel.mouse_y = 30.0f;
+    e.wheel.x = -1.0f;
+    Clear();
+    PushAndPump(e);
+    CHECK_EQ(CountMessages(viewportHwnd, WM_MOUSEWHEEL), 0);
+
+    PushAndPump(KeyEvent(frameId, true, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, SDL_KMOD_LSHIFT));
+    PushAndPump(KeyEvent(frameId, true, SDL_SCANCODE_LCTRL, SDLK_LCTRL, SDL_KMOD_LSHIFT | SDL_KMOD_LCTRL));
+    PushAndPump(e);
+    CHECK_EQ(CountMessages(viewportHwnd, WM_MOUSEWHEEL), 1);
+    const WxRecord* shifted = FindEvent(wxEVT_MOUSEWHEEL, "viewport");
+    CHECK(shifted != nullptr);
+    if (shifted != nullptr) {
+      CHECK_EQ(shifted->wheel, WHEEL_DELTA);
+      CHECK(shifted->shift && shifted->ctrl);
+    }
+
+    e.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+    PushAndPump(e);
+    e.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+    e.wheel.y = -0.25f;
+    PushAndPump(e);
+    CHECK_EQ(CountMessages(viewportHwnd, WM_MOUSEWHEEL), 3);
+    if (const Message* flipped = FindMessage(viewportHwnd, WM_MOUSEWHEEL, 1)) {
+      CHECK_EQ(GET_WHEEL_DELTA_WPARAM(flipped->wParam), -WHEEL_DELTA);
+    }
+    if (const Message* vertical = FindMessage(viewportHwnd, WM_MOUSEWHEEL, 2)) {
+      CHECK_EQ(GET_WHEEL_DELTA_WPARAM(vertical->wParam), -WHEEL_DELTA / 4);
+    }
+    PushAndPump(KeyEvent(frameId, false, SDL_SCANCODE_LCTRL, SDLK_LCTRL, SDL_KMOD_LSHIFT));
+    PushAndPump(KeyEvent(frameId, false, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, SDL_KMOD_NONE));
+  }
+
+  if (EnvOn("SHELL_TEST_RAW_WHEEL", false)) {
+    void* const window = SDL_GetPointerProperty(SDL_GetWindowProperties(sdlFrame),
+                                                SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+    CHECK(window != nullptr);
+    void* const view = Objc<void*>(window, "contentView");
+    void* const listener = Objc<void*>(view, "nextResponder");
+    CHECK(listener != nullptr);
+
+    auto checkNativeWheel = [&](CGEventRef native, int expectedDelta) {
+      Clear();
+      void* const event = Objc<void*>(objc_getClass("NSEvent"), "eventWithCGEvent:", native);
+      Objc<void>(listener, "scrollWheel:", event);
+      CFRelease(native);
+      faf_posix::shell::PumpEvents();
+      const Message* message = FindMessage(viewportHwnd, WM_MOUSEWHEEL);
+      CHECK(message != nullptr);
+      if (message != nullptr) {
+        CHECK_EQ(GET_WHEEL_DELTA_WPARAM(message->wParam), expectedDelta);
+      }
+    };
+
+    CGEventRef fastNotch = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 1, 1);
+    CGEventSetDoubleValueField(fastNotch, kCGScrollWheelEventFixedPtDeltaAxis1, 7.0);
+    checkNativeWheel(fastNotch, WHEEL_DELTA);
+
+    PushAndPump(KeyEvent(frameId, true, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, SDL_KMOD_LSHIFT));
+    CGEventRef shiftedNotches = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 2, 0, -2);
+    CGEventSetDoubleValueField(shiftedNotches, kCGScrollWheelEventFixedPtDeltaAxis2, -7.0);
+    checkNativeWheel(shiftedNotches, -2 * WHEEL_DELTA);
+    PushAndPump(KeyEvent(frameId, false, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, SDL_KMOD_NONE));
+
+    CGEventRef continuous = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 1, 5);
+    checkNativeWheel(continuous, WHEEL_DELTA / 2);
   }
 
   // --- 6. Keyboard ----------------------------------------------------------------------------
