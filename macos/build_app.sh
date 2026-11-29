@@ -158,15 +158,21 @@ patch_tree freetype "$root/dependencies/freetype" freetype_2_15_0_faf_oom.patch
 
 # ---------------------------------------------------------------------------------------------
 step "SDL3 and FAudio"
-# build_library <name> <version> <archive> <licence file> <cmake options...>: into macos/vendor/prefix,
-# for MACOS_DEPLOYMENT_TARGET, unless that version is already there.
+# build_library <name> <version> <archive> <licence file> <patch or empty> <cmake options...>:
+# into macos/vendor/prefix for MACOS_DEPLOYMENT_TARGET, rebuilding if the patch changes.
 build_library() {
-    local name=$1 version=$2 archive=$3 licence=$4; shift 4
+    local name=$1 version=$2 archive=$3 licence=$4 source_patch=$5; shift 5
     local stamp=$stamps/$name-$version-macos$MACOS_DEPLOYMENT_TARGET
-    if [[ -f $stamp ]]; then note "$name $version: built"; return; fi
+    local patch_hash=
+    [[ -z $source_patch ]] || patch_hash=$(sha256 "$source_patch")
+    if [[ -f $stamp && $(<"$stamp") == "$patch_hash" ]]; then note "$name $version: built"; return; fi
     local dir=$src/$name-$version
     rm -rf "$dir"; mkdir -p "$dir"
     tar -xzf "$archive" -C "$dir" --strip-components 1
+    if [[ -n $source_patch ]]; then
+        GIT_CEILING_DIRECTORIES=${dir:h} git -C "$dir" -c core.autocrlf=false apply "$source_patch" ||
+            fail "${source_patch:t} does not apply to $name $version"
+    fi
     note "$name $version: building"
     run "$name-configure" "$CMAKE" -S "$dir" -B "$dir/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
@@ -176,7 +182,7 @@ build_library() {
     mkdir -p "$prefix/licenses"
     cp "$dir/$licence" "$prefix/licenses/$name.txt"
     rm -f "$stamps/$name"-*(N)
-    : > "$stamp"
+    print -rn -- "$patch_hash" > "$stamp"
 }
 # A drop-in package wins over the pinned one (its version from its name).
 if sdl_archive=$(newest_dropin "SDL3-*.tar.gz") && [[ -n $sdl_archive ]]; then
@@ -185,7 +191,7 @@ if sdl_archive=$(newest_dropin "SDL3-*.tar.gz") && [[ -n $sdl_archive ]]; then
 else
     sdl_archive=$(fetch "$SDL3_URL" "$SDL3_SHA256") sdl_version=$SDL3_VERSION
 fi
-build_library SDL3 "$sdl_version" "$sdl_archive" LICENSE.txt \
+build_library SDL3 "$sdl_version" "$sdl_archive" LICENSE.txt "$root/dependencies/patches/sdl3_faf_macos.patch" \
     -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
 if faudio_archive=$(newest_dropin "FAudio-*.tar.gz") && [[ -n $faudio_archive ]]; then
     faudio_version=${${faudio_archive:t}#FAudio-}; faudio_version=${faudio_version%.tar.gz}
@@ -195,7 +201,7 @@ else
 fi
 # A new SDL3 means FAudio is linked again.
 [[ -f $stamps/faudio-sdl3 && $(<"$stamps/faudio-sdl3") == "$sdl_version" ]] || rm -f "$stamps/FAudio"-*(N)
-build_library FAudio "$faudio_version" "$faudio_archive" LICENSE -DBUILD_SDL3=ON -DBUILD_SHARED_LIBS=ON
+build_library FAudio "$faudio_version" "$faudio_archive" LICENSE "" -DBUILD_SDL3=ON -DBUILD_SHARED_LIBS=ON
 print -rn -- "$sdl_version" > "$stamps/faudio-sdl3"
 
 # ---------------------------------------------------------------------------------------------
